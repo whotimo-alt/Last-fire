@@ -7,12 +7,14 @@
 <style>
 *{box-sizing:border-box;margin:0}
 [hidden]{display:none!important}
-html,body{height:100%;overflow:hidden;background:#1d2b1f;color:#fff8e7;font:16px/1.35 system-ui,sans-serif;touch-action:none;user-select:none;-webkit-user-select:none}
-canvas{position:fixed;inset:0;display:block}
-#hud{position:fixed;top:calc(8px + env(safe-area-inset-top,0px));left:10px;right:10px;display:flex;flex-wrap:wrap;gap:6px;pointer-events:none;font-weight:700;font-size:15px}
+html,body{height:100%;min-height:100dvh;overflow:hidden;background:#1d2b1f;color:#fff8e7;font:16px/1.35 system-ui,sans-serif;touch-action:none;user-select:none;-webkit-user-select:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+#hud{position:fixed;top:calc(8px + env(safe-area-inset-top,0px));left:10px;right:10px;display:flex;flex-wrap:wrap;gap:6px;pointer-events:none;font-weight:700;font-size:14px;z-index:2}
 #hud span{background:#1a1410cc;border-radius:8px;padding:5px 10px}
 #msg{position:fixed;left:0;right:0;top:22%;text-align:center;font-weight:800;font-size:22px;text-shadow:0 2px 4px #000;pointer-events:none;padding:0 16px}
-#panel{position:fixed;inset:0;background:#120e0bdd;display:flex;flex-direction:column;align-items:center;justify-content:safe center;gap:14px;padding:20px;text-align:center;overflow:auto;touch-action:auto;z-index:3}
+#panel{position:fixed;inset:0;background:#120e0bf5;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:14px;padding:24px 20px;text-align:center;overflow:auto;touch-action:pan-y;z-index:10}
+#panel > :first-child{margin-top:auto}
+#panel > :last-child{margin-bottom:auto}
 h1{font-size:40px;color:#ffb347}
 #panel p{max-width:540px}
 #cards{display:flex;flex-wrap:wrap;gap:12px;justify-content:center}
@@ -23,14 +25,13 @@ button{font:700 16px system-ui,sans-serif;border:0;border-radius:12px;padding:12
 .card:hover{border-color:#ffb347}
 .card b{display:block;font-size:18px;color:#ffcf87;margin-bottom:6px}
 .card i{display:block;font-style:normal;color:#ff9f8a;margin-top:6px}
-#touch{display:none}
+#touch{display:none;z-index:4}
 @media(pointer:coarse){#touch{display:block}}
 #stick{position:fixed;left:18px;bottom:calc(22px + env(safe-area-inset-bottom,0px));width:120px;height:120px;border-radius:50%;background:#fff3}
 #knob{position:absolute;left:36px;top:36px;width:48px;height:48px;border-radius:50%;background:#fffc}
 #acts{position:fixed;right:14px;bottom:calc(22px + env(safe-area-inset-bottom,0px));display:flex;flex-wrap:wrap-reverse;flex-direction:row-reverse;gap:10px;width:228px}
 #acts button{width:62px;height:62px;border-radius:50%;padding:0;font-size:13px;background:#ffb347dd}
-#bar{position:fixed;left:10px;top:64px;z-index:2;width:236px}
-@media(orientation:portrait){#bar{top:136px}}
+#bar{position:fixed;left:10px;top:var(--hud-h,64px);z-index:2;width:min(236px,calc(100vw - 20px))}
 #bOpen{background:#1a1410e0;color:#fff8e7;border:2px solid #7a5c3e;padding:8px 12px;font-size:14px;text-align:left}
 #bOpen::after{content:' \25BE';color:#ffb347}
 #bList{margin-top:6px;background:#1a1410f2;border:2px solid #7a5c3e;border-radius:12px;padding:6px;max-height:60vh;overflow:auto;touch-action:pan-y}
@@ -87,7 +88,8 @@ const T=32,N=40,MID=N*T/2,rnd=(a,b)=>a+Math.random()*(b-a),dist=(a,b)=>Math.hypo
 const SIDES={north:[0,-1],south:[0,1],east:[1,0],west:[-1,0]};
 let W,H,Z;
 function resize(){const d=Math.min(devicePixelRatio||1,2);W=innerWidth;H=innerHeight;cv.width=W*d;cv.height=H*d;Z=Math.max(1,Math.min(W,H)/480)*d}
-addEventListener('resize',resize);resize();
+function syncHudOffset(){const h=$('hud').getBoundingClientRect().bottom;document.documentElement.style.setProperty('--hud-h',`${Math.ceil(h+8)}px`)}
+addEventListener('resize',()=>{resize();syncHudOffset()});addEventListener('orientationchange',()=>setTimeout(()=>{resize();syncHudOffset()},150));resize();
 
 // ---------- Upgrades: each one changes what you want to do tomorrow. Rare ones can appear from night 3 ----------
 const UPGRADES=[
@@ -134,7 +136,7 @@ function newGame(){
   fire={x:MID,y:MID,hp:FIRE_MAX};res={wood:6,stone:8,food:2,parts:0};day=0;
   for(let k=0;k<4;k++){const x=rnd(4,N-7)|0,y=rnd(4,N-7)|0;if(Math.hypot(x-N/2,y-N/2)>8)for(let a=0;a<4;a++)for(let b=0;b<3;b++)if(free(x+a,y+b))add('water',x+a,y+b)}
   scatter('tree',110);scatter('rock',55);scatter('bush',26);scatter('scrap',10,13);
-  makeGround();running=true;startDay(true);
+  $('bList').hidden=true;makeGround();running=true;startDay(true);
 }
 function makeGround(){
   ground=document.createElement('canvas');ground.width=ground.height=N*T;const c=ground.getContext('2d');
@@ -550,7 +552,7 @@ function joinGame(code){
   later(18000,()=>{if(!conn){menu();say(`Could not find game ${code}`,4)}});
 }
 function menu(){
-  running=false;has=has||{};closeOnline();
+  running=false;has=has||{};$('bList').hidden=true;closeOnline();
   panel('Last Fire',`Gather by day, protect your fire by night. Survive ${GOAL} nights, alone or with up to 3 friends.`,[['Play alone',newGame],['Host co-op',hostGame]]);
   const row=document.createElement('div'),code=document.createElement('input'),join=document.createElement('button'),t=document.createElement('p');
   row.className='row';code.maxLength=5;code.placeholder='CODE';code.setAttribute('aria-label','Game code');join.textContent='Join';
@@ -647,7 +649,7 @@ function frame(now){
     hud('hDay',`${phase==='night'?'Night':'Day'} ${day} · ${Math.max(0,Math.ceil(clock))}s`);hud('hLife',`${me.down?'Down!':`Life ${Math.max(0,me.hp)}/${lifeMax()}`}${me.wellFed>0?' (well fed)':''} · Fire ${Math.max(0,fire.hp)}`);
     hud('hRes',`Wood ${res.wood} · Stone ${res.stone} · Food ${res.food} · Parts ${res.parts}`);hud('aDash',p.dashWait>0?'...':'Dash');
     const own=GEAR.filter(w=>gear[w.id]).map(w=>w.name).join(', ');$('hGear').hidden=!own;$('hRoom').hidden=!roomCode;hud('hRoom',`Code ${roomCode} · ${players.size}/4`);hud('hGear',own);
-    drawMenu();hud('aEat',`Eat ${res.food}`);hud('hFrom',phase==='night'?`Zombies left ${toSpawn+zombies.length}`:`Tonight: ${from}`);
+    drawMenu();syncHudOffset();hud('aEat',`Eat ${res.food}`);hud('hFrom',phase==='night'?`Zombies left ${toSpawn+zombies.length}`:`Tonight: ${from}`);
   }
   if(msgT>0&&(msgT-=dt)<=0)$('msg').textContent='';
   requestAnimationFrame(frame);
