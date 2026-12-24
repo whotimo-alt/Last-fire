@@ -1,0 +1,660 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Last Fire</title>
+<style>
+*{box-sizing:border-box;margin:0}
+[hidden]{display:none!important}
+html,body{height:100%;overflow:hidden;background:#1d2b1f;color:#fff8e7;font:16px/1.35 system-ui,sans-serif;touch-action:none;user-select:none;-webkit-user-select:none}
+canvas{position:fixed;inset:0;display:block}
+#hud{position:fixed;top:calc(8px + env(safe-area-inset-top,0px));left:10px;right:10px;display:flex;flex-wrap:wrap;gap:6px;pointer-events:none;font-weight:700;font-size:15px}
+#hud span{background:#1a1410cc;border-radius:8px;padding:5px 10px}
+#msg{position:fixed;left:0;right:0;top:22%;text-align:center;font-weight:800;font-size:22px;text-shadow:0 2px 4px #000;pointer-events:none;padding:0 16px}
+#panel{position:fixed;inset:0;background:#120e0bdd;display:flex;flex-direction:column;align-items:center;justify-content:safe center;gap:14px;padding:20px;text-align:center;overflow:auto;touch-action:auto;z-index:3}
+h1{font-size:40px;color:#ffb347}
+#panel p{max-width:540px}
+#cards{display:flex;flex-wrap:wrap;gap:12px;justify-content:center}
+button{font:700 16px system-ui,sans-serif;border:0;border-radius:12px;padding:12px 18px;background:#ffb347;color:#2a1a08;cursor:pointer}
+.card{width:220px;background:#3b2d22;color:#fff8e7;border:2px solid #7a5c3e;text-align:left;font-weight:500;padding:14px}
+#panel input{font:800 20px system-ui,sans-serif;width:130px;padding:10px;border:0;border-radius:12px;text-align:center;text-transform:uppercase}
+.row{display:flex;gap:10px;flex-wrap:wrap;justify-content:center;align-items:center}
+.card:hover{border-color:#ffb347}
+.card b{display:block;font-size:18px;color:#ffcf87;margin-bottom:6px}
+.card i{display:block;font-style:normal;color:#ff9f8a;margin-top:6px}
+#touch{display:none}
+@media(pointer:coarse){#touch{display:block}}
+#stick{position:fixed;left:18px;bottom:calc(22px + env(safe-area-inset-bottom,0px));width:120px;height:120px;border-radius:50%;background:#fff3}
+#knob{position:absolute;left:36px;top:36px;width:48px;height:48px;border-radius:50%;background:#fffc}
+#acts{position:fixed;right:14px;bottom:calc(22px + env(safe-area-inset-bottom,0px));display:flex;flex-wrap:wrap-reverse;flex-direction:row-reverse;gap:10px;width:228px}
+#acts button{width:62px;height:62px;border-radius:50%;padding:0;font-size:13px;background:#ffb347dd}
+#bar{position:fixed;left:10px;top:64px;z-index:2;width:236px}
+@media(orientation:portrait){#bar{top:136px}}
+#bOpen{background:#1a1410e0;color:#fff8e7;border:2px solid #7a5c3e;padding:8px 12px;font-size:14px;text-align:left}
+#bOpen::after{content:' \25BE';color:#ffb347}
+#bList{margin-top:6px;background:#1a1410f2;border:2px solid #7a5c3e;border-radius:12px;padding:6px;max-height:60vh;overflow:auto;touch-action:pan-y}
+#bList button{display:block;width:100%;text-align:left;background:none;color:#fff8e7;padding:8px 10px;border-radius:8px;font-size:15px}
+#bList button.on{background:#4a382a}
+#bList small{display:block;font-weight:500;font-size:13px;color:#d9c7a8}
+#bList p{font-size:13px;color:#d9c7a8;padding:6px 10px 4px;border-top:1px solid #7a5c3e}
+.ok{color:#a5e07a;margin-right:8px}.no{color:#ff8f78;margin-right:8px}
+.card.rare{border-color:#ffd35a;background:#4a3a18}
+#acts #aUse{width:84px;height:84px;font-size:17px}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud"><span id="hDay"></span><span id="hLife"></span><span id="hRes"></span><span id="hFrom"></span><span id="hGear" hidden></span><span id="hRoom" hidden></span></div>
+<div id="bar"><button id="bOpen"></button><div id="bList" hidden></div></div>
+<div id="msg"></div>
+<div id="touch"><div id="stick"><div id="knob"></div></div>
+<div id="acts"><button id="aUse">Hit</button><button id="aShoot">Shoot</button><button id="aDash">Dash</button><button id="aWall">Build</button><button id="aEat">Eat</button><button id="aNight">Night</button></div></div>
+<div id="panel"></div>
+<script async src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+'use strict';
+// ---------- Easy numbers to change ----------
+const DAY_SECONDS=70,NIGHT_SECONDS=45,GOAL=7,FIRE_MAX=20,LIFE_MAX=10,DASH_COOLDOWN=1;
+const zombieCount=night=>3+Math.floor(night*2.5);
+// Things you can build. every = seconds between shots. up = what it turns into when you build on it again
+const BUILDS=[
+  {type:'wall',name:'Wall',text:'Blocks zombies',cost:{wood:2},hp:8,up:'spiked'},
+  {type:'trap',name:'Spike trap',text:'Hurts zombies that step on it',cost:{wood:2,stone:2},hp:10},
+  {type:'archer',name:'Archer tower',text:'Shoots nearby zombies',cost:{wood:10,parts:4},hp:8,range:190,every:1.1,up:'sentry'}
+];
+const BETTER=[
+  {type:'spiked',name:'Spiked wall',cost:{stone:3},hp:14},
+  {type:'sentry',name:'Sentry',cost:{stone:12,parts:6},hp:14,range:230,every:.4}
+];
+const info=type=>[...BUILDS,...BETTER].find(b=>b.type===type);
+// Zombies. From = first night they appear
+const ZTYPES=[
+  {name:'walker',hp:3,speed:[46,62],bite:2,wall:1,from:1},
+  {name:'runner',hp:2,speed:[92,108],bite:1,wall:1,from:2},
+  {name:'brute',hp:13,speed:[32,38],bite:4,wall:3,from:4}
+];
+// Weapons found in chests. They all stack
+const GEAR=[
+  {id:'axe',name:'Axe',text:'hits twice as hard and chops faster'},
+  {id:'scatter',name:'Scatter bow',text:'every shot fires 3 arrows'},
+  {id:'hammer',name:'War hammer',text:'your swing hits every zombie around you'},
+  {id:'longbow',name:'Longbow',text:'arrows fly further and hit harder'}
+];
+
+const $=id=>document.getElementById(id),cv=$('c'),g=cv.getContext('2d');
+const T=32,N=40,MID=N*T/2,rnd=(a,b)=>a+Math.random()*(b-a),dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+const SIDES={north:[0,-1],south:[0,1],east:[1,0],west:[-1,0]};
+let W,H,Z;
+function resize(){const d=Math.min(devicePixelRatio||1,2);W=innerWidth;H=innerHeight;cv.width=W*d;cv.height=H*d;Z=Math.max(1,Math.min(W,H)/480)*d}
+addEventListener('resize',resize);resize();
+
+// ---------- Upgrades: each one changes what you want to do tomorrow. Rare ones can appear from night 3 ----------
+const UPGRADES=[
+  {id:'pierce',name:'Piercing arrows',text:'Your arrows go through every zombie in a line.',cost:'Each shot uses 2 stone.'},
+  {id:'burn',name:'Fire arrows',text:'Your arrows set zombies on fire for 3 extra damage.',cost:'You shoot a bit slower.'},
+  {id:'crew',name:'Hungry crew',text:'Towers shoot twice as fast.',cost:'They eat 2 of your food each night, or they stay slow.'},
+  {id:'watch',name:'Tall towers',text:'Towers see 50% further.',cost:'New archer towers cost 3 more wood.'},
+  {id:'mason',name:'Stonework',text:'New walls and spiked walls have double life.',cost:'New walls also cost 1 stone.'},
+  {id:'handy',name:'Handyman',text:'All your buildings are fully repaired every morning.',cost:'Uses 4 wood each morning.'},
+  {id:'sticky',name:'Sticky traps',text:'Spike traps also slow zombies to half speed for 3 seconds.',cost:'Traps cost 1 more stone.'},
+  {id:'bonfire',name:'Roaring fire',text:'Zombies near the fire walk much slower.',cost:'The fire burns down slowly at night, so keep feeding it wood.'},
+  {id:'crates',name:'Supply drops',text:'3 rich crates land at the edges of the map every day.',cost:'They are far, so plan your route.'},
+  {id:'garden',name:'Garden',text:'4 berry bushes grow beside the fire every morning.',cost:'Days are 12 seconds shorter.'},
+  {id:'long',name:'Early riser',text:'Days are 25 seconds longer.',cost:'3 extra zombies come every night.'},
+  {id:'lumber',name:'Lumberjack',text:'Trees give 2 more wood.',cost:'Rocks give 1 less stone.'},
+  {id:'miner',name:'Miner',text:'Rocks give 2 more stone.',cost:'Trees give 1 less wood.'},
+  {id:'scav',name:'Scavenger',text:'Scrap piles give double parts.',cost:'2 extra zombies come every night.'},
+  {id:'chef',name:'Camp cook',text:'One cooked meal feeds everyone near the fire and lasts twice as long.',cost:'Raw food does nothing.'},
+  {id:'feet',name:'Light feet',text:'You move 20% faster.',cost:'You have 2 less life.'},
+  {id:'coat',name:'Thick coat',text:'You have 4 more life.',cost:'Your dash takes longer to recharge.'},
+  {id:'reckless',name:'Reckless',text:'Your swing does 1 more damage.',cost:'Zombie bites hurt you 1 more.'},
+  {id:'knock',rare:true,name:'Heavy swing',text:'Your swing knocks zombies back.',cost:'Your swing is a bit slower.'},
+  {id:'dashhit',rare:true,name:'Dash strike',text:'Dashing through zombies does 3 damage to each one.',cost:'Your dash takes longer to recharge.'},
+  {id:'vamp',rare:true,name:'Blood thirst',text:'Every 3rd zombie you kill by hand heals 1 life.',cost:'Food heals 1 less.'}
+];
+const lifeMax=()=>LIFE_MAX+(has.coat?4:0)-(has.feet?2:0);
+let gear,melee,fed=false,chestSide,players=new Map(),me,ev=[],nextId=1,has,things,walls,zombies,shots,puffs,p,fire,res,day,phase,clock,from,toSpawn,spawnWait,ground,running=false;
+
+// ---------- World ----------
+const free=(x,y)=>!things.some(t=>t.tx===x&&t.ty===y)&&!walls.some(w=>w.tx===x&&w.ty===y);
+function add(kind,x,y){things.push({id:nextId++,kind,tx:x,ty:y,x:x*T+T/2,y:y*T+T/2,hp:{tree:3,rock:3,bush:1,crate:2,water:99,scrap:2,chest:1}[kind],shake:0})}
+function scatter(kind,count,min=5){
+  for(let i=0,tries=0;i<count&&tries<1500;tries++){
+    const x=1+Math.random()*(N-2)|0,y=1+Math.random()*(N-2)|0;
+    if(Math.hypot(x-N/2,y-N/2)>min&&free(x,y)&&[...players.values()].every(q=>Math.hypot(x*T+16-q.x,y*T+16-q.y)>40)){add(kind,x,y);i++}
+  }
+}
+const SHIRTS=['#3d77c2','#c2543d','#5b9a3f','#9a57b8'];
+function resetPlayer(q){const a=q.slot*1.57+1.57;return Object.assign(q,{x:MID+Math.cos(a)*50,y:MID+Math.sin(a)*50,fx:0,fy:1,hp:LIFE_MAX,swing:0,wait:0,safe:0,step:0,reload:0,dash:0,dashWait:0,wellFed:0,down:false,help:0,kills:0,hold:false,shootHeld:false})}
+function addPlayer(id,slot,conn){const q=resetPlayer({id,slot,conn,picked:0});players.set(id,q);return q}
+function newGame(){
+  has={};gear={};melee='';fed=false;things=[];walls=[];zombies=[];shots=[];puffs=[];
+  for(const q of players.values())resetPlayer(q);p=me;
+  fire={x:MID,y:MID,hp:FIRE_MAX};res={wood:6,stone:8,food:2,parts:0};day=0;
+  for(let k=0;k<4;k++){const x=rnd(4,N-7)|0,y=rnd(4,N-7)|0;if(Math.hypot(x-N/2,y-N/2)>8)for(let a=0;a<4;a++)for(let b=0;b<3;b++)if(free(x+a,y+b))add('water',x+a,y+b)}
+  scatter('tree',110);scatter('rock',55);scatter('bush',26);scatter('scrap',10,13);
+  makeGround();running=true;startDay(true);
+}
+function makeGround(){
+  ground=document.createElement('canvas');ground.width=ground.height=N*T;const c=ground.getContext('2d');
+  for(let y=0;y<N;y++)for(let x=0;x<N;x++){
+    const base=Math.hypot(x+.5-N/2,y+.5-N/2)<4.3;c.fillStyle=base?['#b08d5b','#a98655'][x+y&1]:['#6fa04f','#6a9a4b'][x+y&1];c.fillRect(x*T,y*T,T,T);
+    if(!base&&Math.random()<.35){c.fillStyle='#86b85f';c.fillRect(x*T+rnd(4,24),y*T+rnd(4,24),3,6)}
+  }
+}
+function startDay(fresh){
+  day++;phase='day';clock=DAY_SECONDS+(has.long?25:0)-(has.garden?12:0);
+  zombies=[];from=Object.keys(SIDES)[Math.random()*4|0];
+  if(day>1){scatter('tree',16);scatter('rock',12);scatter('bush',9);scatter('scrap',4,13)}
+  if(has.handy&&day>1&&res.wood>=4&&walls.some(w=>w.hp<w.max)){res.wood-=4;for(const w of walls)w.hp=w.max}
+  hideChest();
+  if(has.garden)for(const [x,y] of [[-3,-2],[-3,1],[2,-2],[2,1]])if(free(N/2+x,N/2+y))add('bush',N/2+x,N/2+y);
+  if(has.crates){things=things.filter(t=>t.kind!=='crate');for(let i=0;i<3;i++)for(let k=0;k<50;k++){
+    const e=2+Math.random()*3|0,along=3+Math.random()*(N-6)|0,s=Math.random()*4|0,x=[e,N-1-e,along,along][s],y=[along,along,e,N-1-e][s];if(free(x,y)){add('crate',x,y);break}}}
+  $('panel').hidden=true;sendWorld(fresh===true);sayAll(`Day ${day}. Tonight they come from the ${from}.${chestSide?` A chest is hidden to the ${chestSide}.`:''}`,5);
+}
+function hideChest(){ // one weapon chest a day, far from the fire
+  things=things.filter(t=>t.kind!=='chest');chestSide='';
+  if(GEAR.every(w=>gear[w.id]))return;
+  const side=Object.keys(SIDES)[Math.random()*4|0],[dx,dy]=SIDES[side];
+  for(let k=0;k<80;k++){const far=rnd(12,17),off=rnd(-9,9),x=N/2+(dx?dx*far:off)|0,y=N/2+(dy?dy*far:off)|0;if(free(x,y)){add('chest',x,y);chestSide=side;return}}
+}
+function startNight(){
+  if(phase!=='day')return;
+  phase='night';clock=NIGHT_SECONDS;toSpawn=Math.round(zombieCount(day)*(1+.6*(players.size-1)))+(has.long?3:0)+(has.scav?2:0);spawnWait=1;fed=!!has.crew&&res.food>=2;if(fed)res.food-=2;sayAll(`Night ${day}. Protect the fire!`,3);
+}
+function dawn(){
+  phase='pick';zombies=[];shots=[];
+  for(const q of players.values())if(q.down){q.down=false;q.hp=3}
+  const meal='You do not heal by yourself. Eat food, and cook it at the fire to heal more.';
+  if(day===GOAL)return panel('You made it!',`You kept the fire alive for ${GOAL} nights.`,[['Keep going',pickUpgrade],['New game',newGame]]);
+  pickUpgrade(meal);
+}
+function pickUpgrade(meal){
+  const mix=a=>a.sort(()=>Math.random()-.5),open=UPGRADES.filter(u=>!has[u.id]),rare=mix(open.filter(u=>u.rare)),common=mix(open.filter(u=>!u.rare)),left=[];
+  while(left.length<3&&(common.length||rare.length))left.push(rare.length&&(!common.length||(day>=3&&Math.random()<.14))?rare.pop():common.pop());
+  if(!left.length)return startDay();
+  panel(`You survived night ${day}`,(typeof meal==='string'?meal+' ':'')+'Pick one change for tomorrow.');
+  const box=document.createElement('div');box.id='cards';
+  for(const u of left){const b=document.createElement('button');b.className='card'+(u.rare?' rare':'');b.innerHTML=`<b>${u.rare?'Rare: ':''}${u.name}</b>${u.text}<i>${u.cost}</i>`;b.onclick=()=>{has[u.id]=true;for(const q of players.values())q.hp=Math.min(q.hp,lifeMax());startDay()};box.append(b)}
+  $('panel').append(box);
+  sendAll({t:'panel',title:`You survived night ${day}`,text:'The host is choosing one change for tomorrow.',cards:left.map(u=>u.id)});
+}
+function lose(why){phase='over';panel('The fire went out',`${why} You survived ${day-1} night${day===2?'':'s'}.`,[['Try again',newGame]])}
+function panel(title,text,choices=[]){
+  if(isHost&&running)sendAll({t:'panel',title,text});
+  const el=$('panel');el.hidden=false;el.innerHTML='';
+  const h=document.createElement('h1'),t=document.createElement('p');h.textContent=title;t.textContent=text;el.append(h,t);
+  for(const [label,go] of choices){const b=document.createElement('button');b.textContent=label;b.onclick=()=>go();el.append(b)}
+}
+let msgT=0;
+function say(t,s=1.5){if(isHost&&p&&p!==me)return p.conn.send({t:'say',m:t,s});$('msg').textContent=t;msgT=s} // to the player who acted
+function sayAll(t,s){const q=p;p=me;say(t,s);p=q;sendAll({t:'say',m:t,s})}
+function puff(x,y,text,color='#fff8e7'){puffs.push({x,y,text,color,life:.9});if(isHost)ev.push(['p',x|0,y|0,text,color])}
+
+// ---------- Actions ----------
+const playing=()=>running&&(phase==='day'||phase==='night'),active=()=>playing()&&!p.down;
+function near(list,reach){let best=null,score=1e9;for(const o of list){const d=dist(o,p),front=((o.x-p.x)*p.fx+(o.y-p.y)*p.fy)/(d||1),s=d-front*12;if(d<reach&&s<score){score=s;best=o}}return best}
+function hurtZombie(z,dmg,kx,ky){z.hp-=dmg;z.hit=.12;z.x+=kx;z.y+=ky;if(z.hp<=0&&!z.dead){z.dead=true;puff(z.x,z.y,'x','#b7e08a')}}
+function use(){ // one button: fight, gather, or mend the fire
+  if(!active()||p.wait>0)return;p.wait=has.knock?.4:.32;p.swing=1;
+  const z=near(zombies,50);
+  if(z){for(const q of gear.hammer?zombies.filter(q=>dist(q,p)<62):[z]){const d=dist(q,p)||1,push=has.knock?(gear.hammer?34:24):0;hurtZombie(q,(gear.axe?2:1)+(has.reckless?1:0),(q.x-p.x)/d*push,(q.y-p.y)/d*push);if(q.dead&&has.vamp&&++p.kills%3===0&&p.hp<lifeMax()){p.hp++;puff(p.x,p.y-24,'+1 life','#a5e07a')}}return}
+  const mate=near([...players.values()].filter(q=>q.down),50);
+  if(mate){ // 4 hits and 1 food get a friend back up
+    if(res.food<1)return say('Reviving a friend needs 1 food');
+    puff(mate.x,mate.y-20,`${++mate.help}/4`);if(mate.help>=4){res.food--;mate.down=false;mate.help=0;mate.hp=4;mate.safe=1.5}return;
+  }
+  const t=near(things.filter(t=>t.kind!=='water'),46);
+  if(t){
+    t.shake=.2;ev.push(['h',t.id]);t.hp-=gear.axe?2:1;if(t.hp>0)return;
+    things.splice(things.indexOf(t),1);ev.push(['r',t.id]);const give=(k,n)=>{res[k]+=n;puff(t.x,t.y-(k==='stone'?14:k==='food'?28:k==='parts'?42:0),`+${n} ${k}`)};
+    if(t.kind==='tree')give('wood',2+(has.lumber?2:0)-(has.miner?1:0));if(t.kind==='rock')give('stone',2+(has.miner?2:0)-(has.lumber?1:0));if(t.kind==='bush')give('food',1);
+    if(t.kind==='crate'){give('wood',4);give('stone',4);give('food',2);give('parts',2)}
+    if(t.kind==='scrap')give('parts',has.scav?2:1);
+    if(t.kind==='chest'){const w=GEAR.filter(w=>!gear[w.id]).sort(()=>Math.random()-.5)[0];if(w){gear[w.id]=true;if(w.id==='axe'||w.id==='hammer')melee=w.id;chestSide='';sayAll(`Found in the chest: ${w.name}! It ${w.text}.`.replace('It your','Your').replace('It every','Every').replace('It arrows','Arrows')+(players.size>1?' Everyone gets one.':''),4)}}
+    return;
+  }
+  if(dist(p,fire)<56&&fire.hp<FIRE_MAX){if(res.wood<1)return say('Mending the fire needs 1 wood');res.wood--;fire.hp=Math.min(FIRE_MAX,fire.hp+3);puff(fire.x,fire.y-20,'+fire','#ffb347')}
+}
+function costOf(b){
+  const c={...b.cost};
+  if(b.type==='wall'&&has.mason)c.stone=1;if(b.type==='trap'&&has.sticky)c.stone++;if(b.type==='archer'&&has.watch)c.wood+=3;return c;
+}
+const lifeOf=b=>b.hp*(has.mason&&(b.type==='wall'||b.type==='spiked')?2:1);
+const inFront=q=>({x:Math.floor((q.x+q.fx*30)/T),y:Math.floor((q.y+q.fy*30)/T)});
+// the better version of the building in front of a player, or null
+function upgradeFor(q){const f=inFront(q),w=walls.find(w=>w.tx===f.x&&w.ty===f.y),b=w&&info(w.type);return b&&b.up?{w,b:info(b.up)}:null}
+const canPay=c=>Object.keys(c).every(k=>res[k]>=c[k]),priceText=c=>Object.keys(c).map(k=>`${c[k]} ${k}`).join(', ');
+function build(){
+  if(!active())return;
+  const up=upgradeFor(p);
+  if(up){
+    const c=up.b.cost;if(!canPay(c))return say(`${up.b.name} needs ${priceText(c)}`);
+    for(const k in c)res[k]-=c[k];up.w.type=up.b.type;up.w.hp=up.w.max=lifeOf(up.b);return puff(up.w.x,up.w.y-20,`${up.b.name}!`,'#ffd35a');
+  }
+  const b=BUILDS[p.picked],cost=costOf(b),{x,y}=inFront(p);
+  if(!canPay(cost))return say(`${b.name} needs ${priceText(cost)}`);
+  if(x<0||y<0||x>=N||y>=N||!free(x,y)||Math.hypot(x*T+16-MID,y*T+16-MID)<40)return say('No room there');
+  for(const k in cost)res[k]-=cost[k];
+  walls.push({type:b.type,tx:x,ty:y,x:x*T+16,y:y*T+16,hp:lifeOf(b),max:lifeOf(b),wait:0,aim:0});
+}
+function pick(i){if(me)me.picked=i;$('bList').hidden=true}
+function shoot(){ // fires the way you are facing
+  if(!active()||p.reload>0)return;const need=has.pierce?2:1;
+  if(res.stone<need){p.reload=.6;return say('No stone to shoot. Break some rocks')}
+  res.stone-=need;p.reload=has.burn?.52:.38;const a=Math.atan2(p.fy,p.fx);
+  for(const off of gear.scatter?[-.2,0,.2]:[0])fire1(p.x,p.y-4,a+off,gear.longbow?2:1,gear.longbow?1:.6,has.pierce,has.burn);
+}
+function fire1(x,y,a,dmg,life,pierce,burn){shots.push({x,y,vx:Math.cos(a)*460,vy:Math.sin(a)*460,a,dmg,life,pierce,burn,done:new Set()});if(isHost)ev.push(['s',x|0,y|0,+a.toFixed(2),life,pierce?1:0,burn?1:0])}
+function dash(){if(!active()||p.dashWait>0)return;p.dash=.17;p.dashWait=DASH_COOLDOWN*(has.coat?1.5:1)*(has.dashhit?1.5:1)}
+function eat(){ // the only way to heal
+  if(!active())return;
+  const cooked=dist(p,fire)<75,time=has.chef?60:30,heal=(cooked?4:has.chef?0:2)-(has.vamp?1:0);
+  if(!cooked&&has.chef)return say('Cook it next to the fire');
+  const eaters=cooked&&has.chef?[...players.values()].filter(q=>!q.down&&dist(q,fire)<90):[p];
+  if(!eaters.some(q=>q.hp<lifeMax()||(cooked&&q.wellFed<=0)))return say('You are not hurt');
+  if(res.food<1)return say('No food. Look for berry bushes');
+  res.food--;
+  for(const q of eaters){q.hp=Math.min(lifeMax(),q.hp+heal);if(cooked)q.wellFed=time;puff(q.x,q.y-24,`${cooked?'Hot meal':'Raw food'} +${heal} life`,'#a5e07a')}
+}
+const ACTS={build,eat,skip:()=>skip()};
+function act(a){if(guest())sendAll({t:'act',a,k:me.picked});else if(running)ACTS[a]()}
+function skip(){if(phase!=='day'||!active())return;if(dist(p,fire)>150)return say('Go back to the fire first');startNight()}
+
+// ---------- Input ----------
+const keys={},stick={x:0,y:0};let holding=false,shooting=false;
+addEventListener('keydown',e=>{
+  if(e.target.tagName==='INPUT')return;
+  keys[e.code]=true;if(e.code==='Space')e.preventDefault();if(e.repeat)return;
+  ({KeyB:()=>act('build'),ShiftLeft:dash,ShiftRight:dash,Digit1:()=>pick(0),Digit2:()=>pick(1),Digit3:()=>pick(2),KeyC:toggleMenu,KeyN:()=>act('skip'),KeyH:()=>act('eat')})[e.code]?.();
+});
+addEventListener('keyup',e=>keys[e.code]=false);
+addEventListener('blur',()=>{for(const k in keys)keys[k]=false;holding=shooting=false});
+cv.addEventListener('pointerdown',e=>{$('bList').hidden=true;if(e.pointerType==='mouse'){if(e.button===2)act('build');else holding=true}});
+addEventListener('pointerup',e=>{if(e.pointerType==='mouse')holding=false});
+addEventListener('contextmenu',e=>e.preventDefault());
+const st=$('stick');let sid=null;
+function steer(e){const r=st.getBoundingClientRect(),x=(e.clientX-r.left-60)/45,y=(e.clientY-r.top-60)/45,l=Math.max(1,Math.hypot(x,y));stick.x=x/l;stick.y=y/l;$('knob').style.transform=`translate(${x/l*36}px,${y/l*36}px)`}
+st.addEventListener('pointerdown',e=>{sid=e.pointerId;st.setPointerCapture(sid);steer(e)});
+st.addEventListener('pointermove',e=>{if(e.pointerId===sid)steer(e)});
+for(const t of ['pointerup','pointercancel'])st.addEventListener(t,()=>{sid=null;stick.x=stick.y=0;$('knob').style.transform=''});
+$('aUse').addEventListener('pointerdown',()=>holding=true);
+$('aShoot').addEventListener('pointerdown',()=>shooting=true);
+for(const t of ['pointerup','pointercancel','pointerleave'])$('aShoot').addEventListener(t,()=>shooting=false);
+function toggleMenu(){$('bList').hidden=!$('bList').hidden}
+$('bOpen').addEventListener('pointerdown',toggleMenu);
+BUILDS.forEach((b,i)=>{const e=document.createElement('button');e.onclick=()=>pick(i);$('bList').append(e)});
+{const t=document.createElement('p');t.textContent='Face a wall or archer tower and build again to upgrade it.';$('bList').append(t)}
+let menuSeen='';
+const chips=c=>Object.keys(c).map(k=>`<span class="${res[k]>=c[k]?'ok':'no'}">${c[k]} ${k}</span>`).join('');
+function drawMenu(){
+  const up=active()?upgradeFor(me):null,b=BUILDS[me.picked],key=JSON.stringify([me.picked,res,Object.keys(has).length,up&&up.b.type]);
+  if(key===menuSeen)return;menuSeen=key;
+  $('bOpen').innerHTML=up?`Upgrade to ${up.b.name}<br>${chips(up.b.cost)}`:`Build: ${b.name}<br>${chips(costOf(b))}`;$('aWall').textContent=up?'Up':'Build';
+  BUILDS.forEach((b,i)=>{const e=$('bList').children[i];e.className=i===me.picked?'on':'';e.innerHTML=`${i+1}. ${b.name}<small>${b.text}</small>${chips(costOf(b))}`});
+}
+for(const t of ['pointerup','pointercancel','pointerleave'])$('aUse').addEventListener(t,()=>holding=false);
+for(const [id,f] of [['aWall',()=>act('build')],['aDash',dash],['aEat',()=>act('eat')],['aNight',()=>act('skip')]])$(id).addEventListener('pointerdown',f);
+
+// ---------- Update ----------
+const blocked=(x,y)=>x<12||y<12||x>N*T-12||y>N*T-12||things.some(t=>Math.abs(t.x-x)<22&&Math.abs(t.y-y)<22)||Math.hypot(x-MID,y-MID)<20;
+const now=()=>performance.now()/1000,near2=(o,range)=>{let best=null,b=range;for(const z of zombies){const d=dist(o,z);if(!z.dead&&d<b){b=d;best=z}}return best};
+function spawn(){
+  const [dx,dy]=SIDES[from],side=rnd(-5,5)*T;
+  const roll=Math.random(),type=day>=ZTYPES[2].from&&roll<.1+day*.015?2:day>=ZTYPES[1].from&&roll>.7?1:0,k=ZTYPES[type],hp=k.hp+Math.floor((day-1)*(type===2?2:.7));
+  zombies.push({id:nextId++,type,x:MID+dx*15*T+(dx?0:side),y:MID+dy*15*T+(dy?0:side),hp,max:hp,speed:rnd(...k.speed)+day,bite:0,wind:0,hit:0,sway:rnd(0,6)});
+}
+function moveMe(dt){ // everyone moves their own character
+  me.hold=!!(keys.Space||keys.KeyE||holding);me.shootHeld=!!(keys.KeyF||shooting);me.dashWait-=dt;
+  if(me.down){me.dash=0;return}
+  let x=(keys.KeyD||keys.ArrowRight?1:0)-(keys.KeyA||keys.ArrowLeft?1:0)+stick.x,y=(keys.KeyS||keys.ArrowDown?1:0)-(keys.KeyW||keys.ArrowUp?1:0)+stick.y;
+  const l=Math.hypot(x,y);
+  if(l>.15){const k=Math.max(1,l);x/=k;y/=k;p.fx=x*k/l;p.fy=y*k/l;p.step+=dt*10;const nx=p.x+x*135*(me.wellFed>0?1.25:1)*(has.feet?1.2:1)*dt,ny=p.y+y*135*(me.wellFed>0?1.25:1)*(has.feet?1.2:1)*dt;if(!blocked(nx,p.y))p.x=nx;if(!blocked(p.x,ny))p.y=ny}
+  if(p.dash>0){p.dash-=dt;const v=560*dt,l2=Math.hypot(p.fx,p.fy)||1,nx=p.x+p.fx/l2*v,ny=p.y+p.fy/l2*v;if(!blocked(nx,p.y))p.x=nx;if(!blocked(p.x,ny))p.y=ny}
+}
+function tickPlayer(dt){ // host only, once for every player
+  p.reload-=dt;p.wellFed-=dt;if(p!==me)p.dash-=dt;
+  p.wait-=dt;p.safe-=dt;p.swing=Math.max(0,p.swing-dt*5);
+  if(p.down)return;
+  if(p.dash>0&&has.dashhit)for(const z of zombies)if(dist(z,p)<32&&!(z.dashed>now())){z.dashed=now()+.4;hurtZombie(z,3,0,0)}
+  if(p.shootHeld)shoot();if(p.hold)use();
+}
+function update(dt){
+  moveMe(dt);for(const q of players.values()){p=q;tickPlayer(dt)}p=me;
+
+  clock-=dt;
+  if(phase==='day'){if(clock<=0)startNight()}
+  else{
+    spawnWait-=dt;if(toSpawn>0&&spawnWait<=0){spawn();toSpawn--;spawnWait=Math.max(.6,2.4-day*.2)}
+    for(const z of zombies){
+      z.hit-=dt;z.bite-=dt;const kind=ZTYPES[z.type];
+      if(z.burn>0){z.burn-=dt;z.burnTick=(z.burnTick||0)+dt;if(z.burnTick>=.95){z.burnTick=0;hurtZombie(z,1,0,0)}}
+      const pace=z.speed*(z.slow>now()?.5:1)*(has.bonfire&&dist(z,fire)<170?.6:1);
+      // simple brain: a close player, otherwise the fire
+      let prey=null;for(const q of players.values())if(!q.down&&(!prey||dist(q,z)<dist(prey,z)))prey=q;
+      const target=prey&&dist(z,prey)<110?prey:fire,d=dist(z,target)||1,reach=target===fire?26:22;
+      const vx=(target.x-z.x)/d,vy=(target.y-z.y)/d,nx=z.x+vx*pace*dt,ny=z.y+vy*pace*dt;
+      const trap=walls.find(w=>w.type==='trap'&&dist(w,z)<20);if(trap&&!(z.trap>now())){z.trap=now()+.8;trap.hp--;hurtZombie(z,2,0,0);if(has.sticky)z.slow=now()+3}
+      const wall=walls.find(w=>w.type!=='trap'&&Math.abs(w.x-nx)<24&&Math.abs(w.y-ny)<24&&dist(w,{x:nx,y:ny})<=dist(w,z));
+      if(wall){if(z.bite<=0){z.bite=.9;wall.hp-=kind.wall;if(wall.type==='spiked')hurtZombie(z,1,0,0)}}
+      else if(d>reach){z.x=nx;z.y=ny;z.wind=0}
+      else if(z.bite<=0&&(z.wind+=dt)>=.4){ // arms up for a moment, then it bites: step or dash away in time
+        z.wind=0;z.bite=.45;
+        if(target===fire){fire.hp-=z.type===2?3:1;puff(fire.x,fire.y-24,'-fire','#ff7a5c')}
+        else if(prey.safe<=0&&prey.dash<=0){
+          const dmg=kind.bite+(has.reckless?1:0);prey.hp-=dmg;prey.safe=.3;puff(prey.x,prey.y-20,`-${dmg}`,'#ff7a5c');
+          if(prey.hp<=0){prey.down=true;prey.help=0;if(players.size>1)sayAll('A friend is down! Hit them 4 times to revive them (1 food)',3)}
+        }
+      }
+      for(const o of zombies)if(o!==z){const q=dist(o,z);if(q<18&&q>0){z.x+=(z.x-o.x)/q*20*dt;z.y+=(z.y-o.y)/q*20*dt}}
+    }
+    for(const w of walls){ // towers shoot the nearest zombie by themselves
+      const b=info(w.type);w.wait-=dt;if(!b.range||w.wait>0)continue;
+      const z=near2(w,b.range*(has.watch?1.5:1));if(!z)continue;
+      w.aim=Math.atan2(z.y-w.y,z.x-w.x);w.wait=b.every/(fed?2:1);fire1(w.x,w.y-14,Math.atan2(z.y-w.y+14,z.x-w.x),1,has.watch?1:.7,false);
+    }
+    walls=walls.filter(w=>w.hp>0);
+    if(has.bonfire&&(fire.leak=(fire.leak||0)+dt)>6){fire.leak=0;fire.hp--}
+  }
+  for(const s of shots){
+    s.life-=dt;s.x+=s.vx*dt;s.y+=s.vy*dt;
+    for(const z of zombies)if(s.life>0&&!z.dead&&!s.done.has(z)&&Math.hypot(z.x-s.x,z.y-4-s.y)<16){s.done.add(z);if(s.burn)z.burn=3;hurtZombie(z,s.dmg,0,0);if(!s.pierce)s.life=0}
+  }
+  shots=shots.filter(s=>s.life>0);zombies=zombies.filter(z=>!z.dead);
+  for(const t of things)t.shake=Math.max(0,t.shake-dt);
+  if([...players.values()].every(q=>q.down))return lose(players.size>1?'Everyone is down.':'The zombies got you.');
+  if(fire.hp<=0)return lose('The zombies put it out.');
+  if(phase==='night'&&((toSpawn<=0&&!zombies.length)||clock<=0))dawn();
+}
+
+function updateGuest(dt){ // guests only move themselves; the host decides everything else
+  moveMe(dt);clock-=dt;const k=1-Math.exp(-12*dt);
+  for(const q of [...players.values(),...zombies])if(q!==me&&q.gx!==undefined){if(Math.hypot(q.gx-q.x,q.gy-q.y)>200){q.x=q.gx;q.y=q.gy}q.x+=(q.gx-q.x)*k;q.y+=(q.gy-q.y)*k}
+  for(const z of zombies)z.hit-=dt;
+  for(const q of players.values()){q.swing=Math.max(0,q.swing-dt*5);q.reload-=dt;q.wellFed-=dt}
+  for(const s of shots){s.life-=dt;s.x+=s.vx*dt;s.y+=s.vy*dt;if(!s.pierce&&zombies.some(z=>Math.hypot(z.x-s.x,z.y-4-s.y)<16))s.life=0}
+  shots=shots.filter(s=>s.life>0);for(const t of things)t.shake=Math.max(0,t.shake-dt);
+}
+
+// ---------- Co-op: the host runs the game, up to 3 friends join ----------
+// Players connect directly (PeerJS). If a network blocks that, messages go through a free public relay.
+const PEER_OPTIONS={config:{iceServers:[{urls:['stun:stun.l.google.com:19302','stun:stun.cloudflare.com:3478']}]}};
+const RELAY='wss://broker.hivemq.com:8884/mqtt',PREFIX='last-fire-game-',topicFor=code=>`last-fire/v1/${code}/`;
+let peer=null,conn=null,isHost=false,session=0,roomCode='',relay=null,timers=[],guests=[],lastWalls='',netTick=0;
+const guest=()=>!!conn;
+const later=(ms,fn)=>{const s=session;timers.push(setTimeout(()=>{if(s===session)fn()},ms))};
+function sendAll(m){if(isHost){for(const c of guests)if(c.open)c.send(m)}else if(conn&&conn.open)conn.send(m)}
+
+// Smallest possible MQTT-over-WebSocket client: connect, subscribe to one topic, publish, stay alive.
+class Mqtt{
+  constructor(url,topic,onMessage,onReady){Object.assign(this,{url,topic,onMessage,onReady,ready:false,closed:false});this.connect()}
+  connect(){
+    if(this.closed)return;
+    let ws;try{ws=this.ws=new WebSocket(this.url,'mqtt')}catch{return}
+    ws.binaryType='arraybuffer';let buf=new Uint8Array(0);
+    ws.onopen=()=>this.packet(0x10,[...this.str('MQTT'),4,2,0,60,...this.str('fr'+Math.random().toString(36).slice(2,12))]);
+    ws.onmessage=e=>{
+      const add=new Uint8Array(e.data),all=new Uint8Array(buf.length+add.length);all.set(buf);all.set(add,buf.length);buf=all;
+      for(;;){
+        let len=0,shift=0,at=1,b;
+        do{if(at>=buf.length)return;b=buf[at++];len|=(b&127)<<shift;shift+=7}while(b&128);
+        if(buf.length<at+len)return;
+        const type=buf[0]>>4,body=buf.subarray(at,at+len);buf=buf.slice(at+len);
+        if(type===2&&body[1]===0)this.packet(0x82,[0,1,...this.str(this.topic),0]);
+        else if(type===9){this.ready=true;this.onReady()}
+        else if(type===3){try{this.onMessage(JSON.parse(new TextDecoder().decode(body.subarray(2+(body[0]<<8|body[1])))))}catch(err){console.warn('Bad relay message',err)}}
+      }
+    };
+    ws.onclose=()=>{this.ready=false;clearInterval(this.ping);if(!this.closed)setTimeout(()=>this.connect(),2000)};
+    clearInterval(this.ping);this.ping=setInterval(()=>{if(this.ready)this.packet(0xc0,[])},25000);
+  }
+  str(s){const b=new TextEncoder().encode(s);return [b.length>>8,b.length&255,...b]}
+  packet(head,body){
+    if(this.ws.readyState!==1)return;
+    const len=[];let n=body.length;do{let b=n&127;n>>=7;if(n)b|=128;len.push(b)}while(n);
+    this.ws.send(new Uint8Array([head,...len,...body]));
+  }
+  publish(topic,m){if(this.ready)this.packet(0x30,[...this.str(topic),...new TextEncoder().encode(JSON.stringify(m))])}
+  close(){this.closed=true;clearInterval(this.ping);const w=this.ws;setTimeout(()=>{try{w.close()}catch{}},200)}
+}
+// Same small interface as a PeerJS connection, so the game does not care which one it has.
+function relayConnection(post){
+  const on={};
+  return {relay:true,open:false,on(e,f){(on[e]=on[e]||[]).push(f)},emit(e,v){for(const f of on[e]||[])f(v)},
+    send(d){post({k:'m',d})},close(tell=true){if(!this.open)return;this.open=false;if(tell)post({k:'bye'});this.emit('close')}};
+}
+function closeOnline(){
+  session++;timers.forEach(clearTimeout);timers=[];
+  const old=[...guests,conn].filter(Boolean);guests=[];conn=null;isHost=false;roomCode='';ev=[];
+  for(const c of old)try{c.close()}catch{}
+  if(relay){relay.close();relay=null}if(peer){peer.destroy();peer=null}
+  players.clear();me=p=addPlayer('host',0);
+}
+function newPeer(id){
+  const q=id?new Peer(id,PEER_OPTIONS):new Peer(PEER_OPTIONS);
+  q.on('disconnected',()=>{if(q===peer&&!q.destroyed)later(1000,()=>{if(q===peer&&!q.destroyed&&q.disconnected)q.reconnect()})});
+  return q;
+}
+const KINDS=['tree','rock','bush','crate','water','scrap','chest'];
+const worldMsg=start=>({t:'world',start,things:things.map(t=>[t.id,KINDS.indexOf(t.kind),t.tx,t.ty])});
+function sendWorld(start){lastWalls='';sendAll(worldMsg(start))}
+function snapshot(){
+  const w=JSON.stringify(walls.map(w=>[w.type,w.tx,w.ty,w.hp,w.max,+w.aim.toFixed(1)]));
+  const m={t:'s',ph:phase,d:day,c:+clock.toFixed(1),f:from,n:toSpawn,r:res,fh:fire.hp,h:Object.keys(has),g:Object.keys(gear),me:melee,cs:chestSide,
+    P:[...players.values()].map(q=>[q.id,q.slot,q.x|0,q.y|0,+q.fx.toFixed(2),+q.fy.toFixed(2),+q.step.toFixed(1),q.hp,+q.swing.toFixed(1),q.safe>0?1:0,q.down?1:0,+Math.max(0,q.reload).toFixed(2),Math.max(0,q.wellFed)|0]),
+    Z:zombies.map(z=>[z.id,z.x|0,z.y|0,z.hit>0?1:0,z.type,z.wind>0?1:0,+(z.hp/z.max).toFixed(2),z.burn>0?1:0])};
+  if(w!==lastWalls||netTick%20===0){lastWalls=w;m.W=w}
+  return m;
+}
+setInterval(()=>{ // 12 times a second
+  netTick++;
+  if(isHost&&guests.length&&running){
+    if(ev.length)sendAll({t:'e',l:ev});
+    const m=snapshot();for(const c of guests)if(c.open&&(!c.relay||m.W||netTick%2===0))c.send(m);
+  }else if(guest()&&me&&(!conn.relay||netTick%2===0))conn.send({t:'pos',x:+me.x.toFixed(1),y:+me.y.toFixed(1),fx:me.fx,fy:me.fy,s:me.step,h:me.hold,f:me.shootHeld,d:me.dash>0});
+  ev=[];
+  const now=performance.now();for(const c of isHost?[...guests]:conn?[conn]:[])if(now-c.last>20000)c.close();
+},83);
+
+function lobby(){
+  if(running)return;
+  panel('Co-op',`Code ${roomCode} · ${players.size}/4 players. Friends can also join after you start.`,[['Start',newGame],['Copy invite link',share],['Back',menu]]);
+}
+async function share(){
+  const url=location.href.split('#')[0]+'#'+roomCode;
+  try{if(navigator.share&&matchMedia('(pointer:coarse)').matches)await navigator.share({title:'Last Fire',text:`Join my game! Code ${roomCode}`,url});else{await navigator.clipboard.writeText(url);say('Link copied!')}}
+  catch(e){if(e.name!=='AbortError')say(`Tell your friends the code: ${roomCode}`,4)}
+}
+function hostWire(c){
+  const s=session;let q=null;
+  c.on('open',()=>{
+    if(s!==session)return c.close();
+    const slot=[1,2,3].find(n=>![...players.values()].some(o=>o.slot===n));
+    if(!slot){c.send({t:'full'});setTimeout(()=>c.close(),600);return}
+    c.last=performance.now();q=addPlayer('guest'+slot,slot,c);guests.push(c);c.hello=()=>{c.send({t:'welcome',id:q.id,slot});if(running){lastWalls='';c.send(worldMsg(true))}};c.hello();
+    if(running)sayAll('A friend joined!',2);else lobby();
+  });
+  c.on('data',m=>{
+    if(!m||!q||!guests.includes(c))return;c.last=performance.now();
+    if(m.t==='pos'&&[m.x,m.y,m.fx,m.fy].every(Number.isFinite)&&!q.down){q.x=Math.max(0,Math.min(N*T,m.x));q.y=Math.max(0,Math.min(N*T,m.y));q.fx=m.fx;q.fy=m.fy;q.step=+m.s||0;q.hold=!!m.h;q.shootHeld=!!m.f;if(m.d)q.dash=.15}
+    if(m.t==='act'&&running&&Object.keys(ACTS).includes(m.a)){if(BUILDS[m.k])q.picked=m.k;p=q;ACTS[m.a]();p=me}
+  });
+  c.on('close',()=>{const i=guests.indexOf(c);if(i<0||s!==session)return;guests.splice(i,1);players.delete(q.id);if(running)sayAll('A friend left',2);else lobby()});
+}
+function hostGame(){
+  if(running)running=false;
+  closeOnline();isHost=true;const s=session,abc='ABCDEFGHJKMNPQRSTUVWXYZ23456789',code=Array.from({length:5},()=>abc[Math.random()*abc.length|0]).join('');
+  panel('Co-op','Opening your game...',[['Back',menu]]);
+  let shown=false;const ready=()=>{if(s!==session||shown)return;shown=true;roomCode=code;lobby()};
+  if(window.Peer){peer=newPeer(PREFIX+code);peer.on('open',ready);peer.on('connection',hostWire);peer.on('error',e=>console.warn('PeerJS:',e.type))}
+  const conns=new Map(),base=topicFor(code),mq=relay=new Mqtt(RELAY,base+'h',m=>{
+    if(s!==session||typeof m.g!=='string'||!/^[a-z0-9]{4,16}$/.test(m.g))return;
+    let c=conns.get(m.g);const post=x=>mq.publish(base+m.g,x);
+    if(m.k==='join'){if(!c||!c.open){c=relayConnection(post);conns.set(m.g,c);hostWire(c);c.open=true;post({k:'ok'});c.emit('open')}else{post({k:'ok'});if(c.hello)c.hello()}}
+    else if(c&&c.open){if(m.k==='m')c.emit('data',m.d);else if(m.k==='bye')c.close(false)}
+  },ready);
+  later(15000,()=>{if(!shown){menu();say('Could not go online. Check your internet connection',4)}});
+}
+function guestWire(c){
+  const s=session;
+  c.on('open',()=>{if(s!==session||conn)return c.close();conn=c;c.last=performance.now();panel('Connected!','Waiting for the host to start.',[['Leave',menu]])});
+  c.on('data',m=>{if(!m||conn!==c)return;c.last=performance.now();receive(m)});
+  c.on('close',()=>{if(conn!==c||s!==session)return;menu();say('Disconnected from the host',4)});
+}
+function receive(m){
+  if(m.t==='welcome'){players.clear();me=p=addPlayer(m.id,m.slot);if(!BUILDS[me.picked])me.picked=0}
+  if(m.t==='full'){menu();say('That game already has 4 players',4)}
+  if(m.t==='say'){$('msg').textContent=String(m.m);msgT=+m.s||1.5}
+  if(m.t==='panel'){phase='pick';panel(String(m.title),String(m.text));if(m.cards){const box=document.createElement('div');box.id='cards';for(const u of UPGRADES.filter(u=>m.cards.includes(u.id))){const b=document.createElement('div');b.className='card'+(u.rare?' rare':'');b.style.borderRadius='12px';b.innerHTML=`<b>${u.rare?'Rare: ':''}${u.name}</b>${u.text}<i>${u.cost}</i>`;box.append(b)}$('panel').append(box)}}
+  if(m.t==='world'){
+    things=[];for(const [id,k,x,y] of m.things){add(KINDS[k],x,y);things[things.length-1].id=id}
+    if(m.start){has={};gear={};melee='';walls=[];zombies=[];shots=[];puffs=[];fire={x:MID,y:MID,hp:FIRE_MAX};res={wood:0,stone:0,food:0,parts:0};day=1;clock=1;phase='day';from='north';toSpawn=0;const k=me.picked;resetPlayer(me);me.picked=k;makeGround();running=true}
+    $('panel').hidden=true;
+  }
+  if(!running)return;
+  if(m.t==='s'){
+    phase=m.ph;day=m.d;clock=m.c;from=m.f;toSpawn=m.n;res=m.r;fire.hp=m.fh;melee=m.me;chestSide=m.cs;
+    has=Object.fromEntries(m.h.map(k=>[k,true]));gear=Object.fromEntries(m.g.map(k=>[k,true]));
+    const ids=new Set();
+    for(const [id,slot,x,y,fx,fy,step,hp,swing,safe,down,reload,food] of m.P){
+      ids.add(id);let q=players.get(id);if(!q){q=addPlayer(id,slot);q.x=x;q.y=y}
+      q.hp=hp;q.swing=Math.max(q.swing,swing);q.safe=safe?.2:0;q.down=!!down;q.reload=reload;q.wellFed=food;if(q!==me)Object.assign(q,{gx:x,gy:y,fx,fy,step});
+    }
+    for(const id of [...players.keys()])if(!ids.has(id)&&id!==me.id)players.delete(id);
+    const old=new Map(zombies.map(z=>[z.id,z]));
+    zombies=m.Z.map(([id,x,y,h,type,wind,life,burn])=>{const z=old.get(id)||{id,x,y,sway:id};Object.assign(z,{type,wind,hp:life,max:1,burn});z.gx=x;z.gy=y;if(h)z.hit=.12;return z});
+    if(m.W)walls=JSON.parse(m.W).map(([type,tx,ty,hp,max,aim])=>({type,tx,ty,x:tx*T+16,y:ty*T+16,hp,max,aim}));
+  }
+  if(m.t==='e')for(const e of m.l){
+    if(e[0]==='p')puff(e[1],e[2],e[3],e[4]);
+    if(e[0]==='s')fire1(e[1],e[2],e[3],0,e[4],e[5],e[6]);
+    if(e[0]==='h'){const t=things.find(t=>t.id===e[1]);if(t)t.shake=.2}
+    if(e[0]==='r')things=things.filter(t=>t.id!==e[1]);
+  }
+}
+function joinGame(code){
+  running=false;closeOnline();const s=session;let relaying=false;
+  panel('Co-op',`Looking for game ${code}...`,[['Back',menu]]);
+  const useRelay=()=>{
+    if(relaying||s!==session||conn)return;relaying=true;
+    const id=Math.random().toString(36).slice(2,12).padEnd(6,'0'),base=topicFor(code),c=relayConnection(m=>mq.publish(base+'h',{...m,g:id}));guestWire(c);
+    const mq=relay=new Mqtt(RELAY,base+id,m=>{if(s!==session)return;if(m.k==='ok'&&!c.open&&!conn){c.open=true;c.emit('open')}else if(c.open&&m.k==='m')c.emit('data',m.d);else if(c.open&&m.k==='bye')c.close(false)},()=>{});
+    const ask=()=>{if(s!==session||conn)return;mq.publish(base+'h',{k:'join',g:id});later(1200,ask)};ask();
+  };
+  if(window.Peer){
+    peer=newPeer();peer.on('open',()=>{if(s===session&&!conn&&!peer.asked){peer.asked=true;guestWire(peer.connect(PREFIX+code,{reliable:true}))}});
+    peer.on('error',e=>{if(s===session){console.warn('PeerJS:',e.type);useRelay()}});later(4000,useRelay);
+  }else useRelay();
+  later(18000,()=>{if(!conn){menu();say(`Could not find game ${code}`,4)}});
+}
+function menu(){
+  running=false;has=has||{};closeOnline();
+  panel('Last Fire',`Gather by day, protect your fire by night. Survive ${GOAL} nights, alone or with up to 3 friends.`,[['Play alone',newGame],['Host co-op',hostGame]]);
+  const row=document.createElement('div'),code=document.createElement('input'),join=document.createElement('button'),t=document.createElement('p');
+  row.className='row';code.maxLength=5;code.placeholder='CODE';code.setAttribute('aria-label','Game code');join.textContent='Join';
+  if(/^#[A-Za-z0-9]{5}$/.test(location.hash))code.value=location.hash.slice(1).toUpperCase();
+  join.onclick=()=>{const c=code.value.trim().toUpperCase();if(/^[A-Z0-9]{5}$/.test(c))joinGame(c);else say('Type the 5 character code')};
+  code.onkeydown=e=>{if(e.key==='Enter')join.click()};row.append(code,join);
+  t.style.color='#d9c7a8';t.textContent=HELP;$('panel').append(row,t);
+}
+
+// ---------- Drawing ----------
+const circle=(x,y,r,c)=>{g.fillStyle=c;g.beginPath();g.arc(x,y,r,0,7);g.fill()};
+const rect=(x,y,w,h,c)=>{g.fillStyle=c;g.fillRect(x,y,w,h)};
+const shadow=(x,y,r)=>{g.fillStyle='#0003';g.beginPath();g.ellipse(x,y,r,r*.45,0,0,7);g.fill()};
+const dark=document.createElement('canvas'),dg=dark.getContext('2d');
+function person(o,skin,shirt,step){shadow(o.x,o.y+12,10);const b=Math.sin(step)*2;rect(o.x-6,o.y+4,4,9+b,'#3a3f55');rect(o.x+2,o.y+4,4,9-b,'#3a3f55');rect(o.x-8,o.y-6,16,13,shirt);circle(o.x,o.y-12,8,skin)}
+// what a player holds: a bow while shooting, otherwise the club, axe or hammer
+function drawTool(o){
+  const bow=o.reload>0,a=Math.atan2(o.fy,o.fx)+(bow?0:o.swing>0?(o.swing-.5)*2.4:.5);
+  g.save();g.translate(o.x,o.y);g.rotate(a);g.lineCap='round';
+  if(bow){const big=gear.longbow?17:12;g.strokeStyle='#8a5a28';g.lineWidth=3.5;g.beginPath();g.arc(8,0,big,-1.25,1.25);g.stroke();g.strokeStyle='#fff8e7';g.lineWidth=1.2;g.beginPath();g.moveTo(8+Math.cos(1.25)*big,-Math.sin(1.25)*big);g.lineTo(6,0);g.lineTo(8+Math.cos(1.25)*big,Math.sin(1.25)*big);g.stroke();
+    if(gear.scatter)for(const d of [-.25,.25]){g.lineWidth=2;g.beginPath();g.moveTo(8,0);g.lineTo(8+Math.cos(d)*18,Math.sin(d)*18);g.stroke()}}
+  else{
+    g.strokeStyle='#8a5a28';g.lineWidth=4;g.beginPath();g.moveTo(8,0);g.lineTo(melee?30:26,0);g.stroke();
+    if(melee==='axe'){g.fillStyle='#d5dae0';g.beginPath();g.moveTo(23,-2);g.lineTo(20,12);g.quadraticCurveTo(28,16,35,11);g.lineTo(31,-2);g.fill();g.strokeStyle='#fff';g.lineWidth=2;g.beginPath();g.moveTo(20,12);g.quadraticCurveTo(28,16,35,11);g.stroke()}
+    else if(melee==='hammer'){rect(23,-11,12,22,'#7d8794');rect(23,-11,12,5,'#aab3bf');rect(23,6,12,5,'#aab3bf')}
+    else rect(17,-4,12,8,'#a97a48');
+  }
+  g.restore();g.lineCap='butt';
+}
+function draw(now){
+  g.setTransform(1,0,0,1,0,0);rect(0,0,cv.width,cv.height,'#24361f');
+  const vw=cv.width/Z,vh=cv.height/Z,clamp=(v,s)=>s>=N*T?(N*T-s)/2:Math.max(0,Math.min(N*T-s,v-s/2)),cx=clamp(p.x,vw),cy=clamp(p.y,vh);
+  g.setTransform(Z,0,0,Z,-cx*Z,-cy*Z);g.drawImage(ground,0,0);
+  for(const t of things)if(t.kind==='water'){rect(t.x-16,t.y-16,32,32,'#4a8fb8');rect(t.x-8+Math.sin(now/700+t.x)*4,t.y,12,2,'#8cc4de')}
+  const list=[...things.filter(t=>t.kind!=='water'),...walls.map(w=>({...w,kind:w.type})),...zombies.map(z=>({...z,kind:'zombie'})),{...fire,kind:'fire'},...[...players.values()].map(q=>({...q,kind:'me'}))].sort((a,b)=>a.y-b.y);
+  for(const o of list){
+    if(o.x<cx-50||o.x>cx+vw+50||o.y<cy-50||o.y>cy+vh+60)continue;
+    const s=o.shake?Math.sin(now/15)*3:0;
+    if(o.kind==='tree'){shadow(o.x,o.y+12,14);rect(o.x-4,o.y-4,8,18,'#75502f');circle(o.x+s,o.y-16,16,'#3c7a3a');circle(o.x-5+s,o.y-21,9,'#569a4a')}
+    if(o.kind==='rock'){shadow(o.x,o.y+9,14);circle(o.x+s,o.y,12,'#878d96');circle(o.x-3+s,o.y-4,7,'#a9afb8')}
+    if(o.kind==='bush'){shadow(o.x,o.y+9,12);circle(o.x+s,o.y,12,'#3f8644');for(const [a,b] of [[-5,-3],[4,-5],[1,4],[7,3]])circle(o.x+a+s,o.y+b,2.8,'#e0415f')}
+    if(o.kind==='crate'){shadow(o.x,o.y+12,14);rect(o.x-13+s,o.y-13,26,26,'#c48a45');rect(o.x-13+s,o.y-3,26,5,'#8a5a28');rect(o.x-3+s,o.y-13,5,26,'#8a5a28')}
+    if(o.kind==='wall'||o.kind==='spiked'){rect(o.x-15,o.y-13,30,28,o.hp>4?'#8d6338':'#6d4a2a');for(let i=0;i<3;i++)rect(o.x-13+i*10,o.y-15,7,28,'#a97a48');if(o.kind==='spiked')for(let i=0;i<3;i++){g.fillStyle='#d5dae0';g.beginPath();g.moveTo(o.x-13+i*10,o.y-15);g.lineTo(o.x-9.5+i*10,o.y-25);g.lineTo(o.x-6+i*10,o.y-15);g.fill()}}
+    if(o.kind==='trap'){rect(o.x-14,o.y-14,28,28,'#6b4a2c');for(let i=0;i<9;i++){const a=o.x-9+i%3*9,b=o.y-5+(i/3|0)*9;g.fillStyle='#d5dae0';g.beginPath();g.moveTo(a-3,b);g.lineTo(a,b-9);g.lineTo(a+3,b);g.fill()}}
+    if(o.kind==='archer'){shadow(o.x,o.y+13,16);rect(o.x-12,o.y-16,5,30,'#75502f');rect(o.x+7,o.y-16,5,30,'#75502f');rect(o.x-15,o.y-20,30,9,'#a97a48');circle(o.x,o.y-31,7,'#f2c79b');rect(o.x-7,o.y-26,14,9,'#b8433a');g.strokeStyle='#5a3a1c';g.lineWidth=2.5;g.beginPath();g.arc(o.x+Math.cos(o.aim)*6,o.y-24+Math.sin(o.aim)*6,9,o.aim-1.2,o.aim+1.2);g.stroke()}
+    if(o.kind==='sentry'){shadow(o.x,o.y+12,15);rect(o.x-12,o.y-4,24,18,'#6d7480');circle(o.x,o.y-9,11,'#949ca8');g.strokeStyle='#3b4049';g.lineWidth=6;g.beginPath();g.moveTo(o.x,o.y-9);g.lineTo(o.x+Math.cos(o.aim)*19,o.y-9+Math.sin(o.aim)*19);g.stroke();circle(o.x,o.y-9,4,'#ffb347')}
+    if(o.max&&o.hp<o.max){rect(o.x-13,o.y+17,26,4,'#0008');rect(o.x-13,o.y+17,26*o.hp/o.max,4,'#8fd06a')}
+    if(o.kind==='scrap'){shadow(o.x,o.y+8,14);rect(o.x-11+s,o.y-2,13,10,'#8a5a3c');rect(o.x-2+s,o.y-8,12,14,'#7d8794');circle(o.x-4+s,o.y-5,6,'#b3bcc8');circle(o.x-4+s,o.y-5,2.5,'#4a505a')}
+    if(o.kind==='chest'){shadow(o.x,o.y+11,16);rect(o.x-15,o.y-10,30,21,'#8c4f1e');rect(o.x-15,o.y-10,30,8,'#b56a2a');rect(o.x-15,o.y-3,30,3,'#ffd35a');rect(o.x-3,o.y-5,6,8,'#ffd35a')}
+    if(o.kind==='fire'){shadow(o.x,o.y+10,22);for(let i=0;i<7;i++)circle(o.x+Math.cos(i*.9)*18,o.y+4+Math.sin(i*.9)*11,5,'#777');const f=.55+.45*o.hp/FIRE_MAX,w=Math.sin(now/90)*2;circle(o.x,o.y,13*f,'#e8542a');circle(o.x+w,o.y-9*f,10*f,'#ff9a2e');circle(o.x-w/2,o.y-6*f,6*f,'#ffe27a');rect(o.x-22,o.y-36,44,5,'#0008');rect(o.x-22,o.y-36,44*o.hp/FIRE_MAX,5,'#ffb347')}
+    if(o.kind==='zombie'){
+      const big=[1,.85,1.6][o.type||0],skin=o.hit>0?'#fff':['#8fb86a','#c9b45a','#6f9a78'][o.type||0],shirt=o.hit>0?'#fff':['#5a4a6a','#8a3a34','#3d3f4a'][o.type||0],side=o.x<p.x?1:-1;
+      g.save();g.translate(o.x,o.y);g.scale(big,big);
+      person({x:0,y:0},skin,shirt,now/(o.type===1?70:130)+o.sway);
+      rect(side>0?4:-14,o.wind>0?-14:-4,10,4,skin);if(o.wind>0)rect(side>0?4:-14,-20,10,4,skin); // arms up = about to bite
+      rect(-4,-14,3,3,'#a11');rect(2,-14,3,3,'#a11');
+      if(o.burn>0){circle(-4,-20+Math.sin(now/60)*2,4,'#ff9a2e');circle(4,-18,3,'#ffe27a')}
+      if(o.hp<o.max){rect(-11,-28,22,3,'#0008');rect(-11,-28,22*Math.max(0,o.hp/o.max),3,'#ff7a5c')}
+      g.restore();
+    }
+    if(o.kind==='me'){
+      const shirt=SHIRTS[o.slot]||SHIRTS[0];
+      if(o.down){shadow(o.x,o.y+6,16);rect(o.x-12,o.y-4,16,12,shirt);circle(o.x+10,o.y+2,8,'#f2c79b');rect(o.x-16,o.y-16,32,4,'#0008');rect(o.x-16,o.y-16,8*(o.help||0),4,'#a5e07a');continue}
+      if(o.safe>0&&(now/70&1))continue;
+      const back=o.fy<-.3;if(back)drawTool(o);
+      person(o,'#f2c79b',shirt,o.step);rect(o.x-9,o.y-20,18,5,'#c4882f');if(!back)drawTool(o);
+      if(o.id!==me.id){rect(o.x-14,o.y-32,28,4,'#0008');rect(o.x-14,o.y-32,28*Math.max(0,o.hp)/lifeMax(),4,'#8fd06a')}
+    }
+  }
+  g.strokeStyle='#fff3d0';g.lineWidth=3;for(const s of shots){g.beginPath();g.moveTo(s.x,s.y);g.lineTo(s.x-Math.cos(s.a)*13,s.y-Math.sin(s.a)*13);g.stroke()}
+  if(active()){ // where a wall would go
+    g.strokeStyle=upgradeFor(me)?'#ffd35a':'#fff5';g.lineWidth=upgradeFor(me)?3:1.5;g.strokeRect(Math.floor((p.x+p.fx*30)/T)*T+1,Math.floor((p.y+p.fy*30)/T)*T+1,T-2,T-2)}
+
+  const night=phase==='night'?.8:phase==='day'?Math.max(0,.45*(1-clock/15)):.6; // it gets darker before night
+  if(night>0){
+    if(dark.width!==(cv.width>>2)||dark.height!==(cv.height>>2)){dark.width=cv.width>>2;dark.height=cv.height>>2}
+    dg.globalCompositeOperation='source-over';dg.clearRect(0,0,dark.width,dark.height);dg.fillStyle=`rgba(12,14,45,${night})`;dg.fillRect(0,0,dark.width,dark.height);dg.globalCompositeOperation='destination-out';
+    for(const [o,r] of [[fire,120+fire.hp*5+Math.sin(now/110)*4],...[...players.values()].map(q=>[q,95])]){const x=(o.x-cx)*Z/4,y=(o.y-cy)*Z/4,q=r*Z/4,m=dg.createRadialGradient(x,y,0,x,y,q);m.addColorStop(0,'#000');m.addColorStop(1,'#0000');dg.fillStyle=m;dg.fillRect(x-q,y-q,q*2,q*2)}
+    g.setTransform(1,0,0,1,0,0);g.drawImage(dark,0,0,cv.width,cv.height);g.setTransform(Z,0,0,Z,-cx*Z,-cy*Z);
+  }
+  g.font='700 13px system-ui';g.textAlign='center';
+  for(const f of puffs){g.globalAlpha=Math.min(1,f.life*2);g.fillStyle='#000a';g.fillText(f.text,f.x+1,f.y-25*(.9-f.life)+1);g.fillStyle=f.color;g.fillText(f.text,f.x,f.y-25*(.9-f.life))}g.globalAlpha=1;
+  const a=Math.atan2(MID-p.y,MID-p.x); // arrow home when you are far away
+  if(dist(p,fire)>230){g.save();g.translate(p.x+Math.cos(a)*42,p.y+Math.sin(a)*42);g.rotate(a);g.fillStyle='#ffb347';g.beginPath();g.moveTo(9,0);g.lineTo(-6,-7);g.lineTo(-6,7);g.fill();g.restore()}
+}
+const seen={};function hud(id,t){if(seen[id]!==t)$(id).textContent=seen[id]=t}
+let last=0;
+function frame(now){
+  const dt=Math.min(.05,(now-last)/1000);last=now;
+  if(playing()){if(guest())updateGuest(dt);else update(dt)}
+  if(running){
+    for(const f of puffs)f.life-=dt;puffs=puffs.filter(f=>f.life>0);
+    draw(now);
+    hud('hDay',`${phase==='night'?'Night':'Day'} ${day} · ${Math.max(0,Math.ceil(clock))}s`);hud('hLife',`${me.down?'Down!':`Life ${Math.max(0,me.hp)}/${lifeMax()}`}${me.wellFed>0?' (well fed)':''} · Fire ${Math.max(0,fire.hp)}`);
+    hud('hRes',`Wood ${res.wood} · Stone ${res.stone} · Food ${res.food} · Parts ${res.parts}`);hud('aDash',p.dashWait>0?'...':'Dash');
+    const own=GEAR.filter(w=>gear[w.id]).map(w=>w.name).join(', ');$('hGear').hidden=!own;$('hRoom').hidden=!roomCode;hud('hRoom',`Code ${roomCode} · ${players.size}/4`);hud('hGear',own);
+    drawMenu();hud('aEat',`Eat ${res.food}`);hud('hFrom',phase==='night'?`Zombies left ${toSpawn+zombies.length}`:`Tonight: ${from}`);
+  }
+  if(msgT>0&&(msgT-=dt)<=0)$('msg').textContent='';
+  requestAnimationFrame(frame);
+}
+const HELP=matchMedia('(pointer:coarse)').matches?'Stick: move. Hit: gather, fight, mend the fire, revive friends. Shoot: fire the way you face, 1 stone each. Eat: heal, best next to the fire. Open the menu on the left to choose a building, then Build. Build on a wall or archer tower again to upgrade it. Scrap piles far from the fire give parts for towers.':'WASD: move. Space or click: gather, fight, mend the fire, revive friends. F: shoot the way you face, 1 stone each. Shift: dash. H: eat to heal, best next to the fire. C: build menu, B or right click: build. Build on a wall or archer tower again to upgrade it. N: start the night early. Scrap piles far from the fire give parts for towers.';
+menu();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
